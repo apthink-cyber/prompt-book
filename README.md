@@ -15,6 +15,17 @@
 - **JSON 내보내기 / 가져오기** (병합 또는 전체 교체)
 - 다크·라이트 모드, PC 2~3열 / 모바일 1열 반응형
 
+## 기기 간 동기화 (GitHub 비공개 저장소)
+
+상단 **동기화** 버튼에서 GitHub Fine-grained 토큰을 한 번 넣으면, 추가·수정·숨긴 내용이
+`apthink-cyber/my-sync-data`(Private) 의 `prompt-book/state.json` 에 자동으로 저장되고
+PC·휴대폰이 같은 목록을 쓴다. 토큰은 브라우저(localStorage, 키 `apthink:gh_sync_v1`)에만 남고,
+같은 주소를 쓰는 빠른 메모 앱과 설정을 공유한다. 토큰이 없거나 네트워크가 막혀도 로컬 저장만으로 동작한다.
+
+- 토큰 발급: https://github.com/settings/personal-access-tokens/new → Repository access 에서 `my-sync-data` 하나 선택 → Contents: Read and write
+- 병합 규칙: 항목별 `updatedAt` 이 최신인 쪽, 삭제는 툼스톤으로 전파
+- 파일: `index.html`·`app.js`·`sync.js`(동기화 엔진)·`prompts.json`
+
 ## 데이터 구조
 
 `prompts.json`
