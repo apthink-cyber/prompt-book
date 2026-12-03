@@ -454,7 +454,7 @@
   }
   .sheet-foot .spacer { flex: 1 1 auto; }
   .sheet-body .field { margin-bottom: 12px; }
-  .sheet-body .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .sheet-body .row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
   @media (max-width: 560px) {
     dialog.sheet {
       width: 100vw; max-width: 100vw; max-height: 94vh;
