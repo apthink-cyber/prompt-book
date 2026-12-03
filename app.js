@@ -66,11 +66,11 @@
     return out + esc(s.slice(last));
   }
 
-  function toast(msg) {
+  function toast(msg, ms) {
     toastEl.textContent = msg;
     toastEl.classList.add('show');
     clearTimeout(toast._t);
-    toast._t = setTimeout(function () { toastEl.classList.remove('show'); }, 1900);
+    toast._t = setTimeout(function () { toastEl.classList.remove('show'); }, ms || 1900);
   }
 
   function genId() {
@@ -972,9 +972,21 @@
 
     renderSyncUI();
 
-    if (GHSync.readCfg()) {
-      setTimeout(function () { doSync({ silent: true }); }, 600);
-    }
+    /* 대화로 받은 `#sync=토큰` 링크로 들어오면 저장 → 해시 제거 → 바로 동기화 */
+    GHSync.autoConnect({
+      onSaved: function () { renderSyncUI(); },
+      sync: function () { return doSync({ silent: true }); }
+    }).then(function (r) {
+      if (!r || !r.ok) {
+        if (GHSync.readCfg()) setTimeout(function () { doSync({ silent: true }); }, 600);
+        return;
+      }
+      if (r.sync && r.sync.ok) {
+        toast('자동 연결 완료 ✓', 2600);
+      } else {
+        toast('연결은 저장했어요 · ' + ((r.sync && r.sync.message) || '동기화는 다음에 다시 시도할게요'), 4200);
+      }
+    });
 
     /* 다른 기기에서 바뀐 내용 받아오기: 화면이 보일 때 60초마다 가볍게 확인 */
     setInterval(function () {
