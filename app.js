@@ -975,16 +975,18 @@
     /* 대화로 받은 `#sync=토큰` 링크로 들어오면 저장 → 해시 제거 → 바로 동기화 */
     GHSync.autoConnect({
       onSaved: function () { renderSyncUI(); },
-      sync: function () { return doSync({ silent: true }); }
+      sync: function () { return doSync({ silent: true }); },
+      onResult: function (r) {
+        if (!r || !r.ok) return;
+        if (r.sync && r.sync.ok) {
+          toast('자동 연결 완료 ✓', 2600);
+        } else {
+          toast('연결은 저장했어요 · ' + ((r.sync && r.sync.message) || '동기화는 다음에 다시 시도할게요'), 4200);
+        }
+      }
     }).then(function (r) {
       if (!r || !r.ok) {
         if (GHSync.readCfg()) setTimeout(function () { doSync({ silent: true }); }, 600);
-        return;
-      }
-      if (r.sync && r.sync.ok) {
-        toast('자동 연결 완료 ✓', 2600);
-      } else {
-        toast('연결은 저장했어요 · ' + ((r.sync && r.sync.message) || '동기화는 다음에 다시 시도할게요'), 4200);
       }
     });
 
