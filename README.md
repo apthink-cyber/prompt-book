@@ -25,6 +25,7 @@ PC·휴대폰이 같은 목록을 쓴다. 토큰은 브라우저(localStorage, �
 - 토큰 발급: https://github.com/settings/personal-access-tokens/new → Repository access 에서 `my-sync-data` 하나 선택 → Contents: Read and write
 - **한 번에 연결(원클릭)**: `https://apthink-cyber.github.io/quick-memo/#sync=<토큰>` 처럼 주소 끝에 `#sync=토큰`을 붙인 링크를 열면 토큰이 저장되고, 주소창의 `#sync=...`는 즉시 지워지며 바로 동기화됩니다. 같은 주소를 쓰는 빠른 메모·프롬프트 북이 **함께 연결**되므로 기기마다 한 번만 열면 됩니다.
 - 코드에는 토큰 값을 넣지 않습니다. `sync.js`는 주소의 해시에서 읽은 값만 쓰고, 해시는 `history.replaceState`로 바로 지웁니다.
+- 인앱 브라우저(카카오톡·텔레그램 등)에서 열면 그 앱 전용 저장소에 저장되어 평소 쓰는 브라우저와 연결되지 않습니다. **평소 쓰는 Chrome·Safari 또는 홈화면 앱에서** 여세요.
 - 병합 규칙: 항목별 `updatedAt` 이 최신인 쪽, 삭제는 툼스톤으로 전파
 - 파일: `index.html`·`app.js`·`sync.js`(동기화 엔진)·`prompts.json`
 
