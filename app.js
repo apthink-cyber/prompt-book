@@ -13,7 +13,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 
   var base = { version: 1, updated: '', prompts: [] };
-  var local = { adds: [], edits: {}, hidden: [] };
+  var local = { adds: [], edits: {}, hidden: [], hiddenAt: {}, deleted: {}, updatedAt: '' };
   var state = { q: '', cat: ALL, open: {}, fill: {}, editingId: null, ready: false };
 
   var grid = $('#grid');
@@ -78,18 +78,35 @@
   }
 
   /* ---------------- storage ---------------- */
+  function nowIso() { return new Date().toISOString(); }
+
   function loadLocal() {
     try {
       var raw = localStorage.getItem(LS_KEY);
       if (!raw) return;
       var o = JSON.parse(raw);
-      local.adds = Array.isArray(o.adds) ? o.adds.filter(function (p) { return p && p.title && p.content; }) : [];
-      local.edits = (o.edits && typeof o.edits === 'object') ? o.edits : {};
-      local.hidden = Array.isArray(o.hidden) ? o.hidden : [];
+      var stamp = o.updatedAt || nowIso();
+      local.adds = Array.isArray(o.adds) ? o.adds.filter(function (p) { return p && p.title && p.content; }).map(function (p) {
+        return Object.assign({}, p, { updatedAt: p.updatedAt || stamp });
+      }) : [];
+      local.edits = {};
+      if (o.edits && typeof o.edits === 'object') {
+        Object.keys(o.edits).forEach(function (id) {
+          var e = o.edits[id] || {};
+          local.edits[id] = Object.assign({}, e, { updatedAt: e.updatedAt || stamp });
+        });
+      }
+      local.hidden = Array.isArray(o.hidden) ? o.hidden.slice() : [];
+      local.hiddenAt = (o.hiddenAt && typeof o.hiddenAt === 'object') ? o.hiddenAt : {};
+      local.deleted = (o.deleted && typeof o.deleted === 'object') ? o.deleted : {};
+      local.updatedAt = o.updatedAt || stamp;
+      /* 예전 형식(hidden 배열만) → 숨긴 시각 채우기 */
+      local.hidden.forEach(function (id) { if (!local.hiddenAt[id]) local.hiddenAt[id] = stamp; });
     } catch (e) { /* 깨진 저장값은 무시 */ }
   }
   function saveLocal() {
     try {
+      local.updatedAt = local.updatedAt || nowIso();
       localStorage.setItem(LS_KEY, JSON.stringify(local));
     } catch (e) {
       toast('저장 공간이 부족해 저장하지 못했어요');
@@ -327,25 +344,30 @@
     var tags = fTags.value.split(',').map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 8);
     var payload = { title: title, category: cat, tags: tags, description: fDesc.value.trim(), content: content };
     var id = state.editingId;
+    var stamp = nowIso();
 
     if (id) {
       var isBase = (base.prompts || []).some(function (b) { return b.id === id; });
       if (isBase) {
-        local.edits[id] = payload;
+        local.edits[id] = Object.assign({}, payload, { updatedAt: stamp });
         local.hidden = local.hidden.filter(function (x) { return x !== id; });
+        delete local.hiddenAt[id];
       } else {
         var i = local.adds.findIndex(function (a) { return a.id === id; });
-        if (i >= 0) local.adds[i] = Object.assign({}, local.adds[i], payload);
-        else local.adds.push(Object.assign({ id: id }, payload));
+        if (i >= 0) local.adds[i] = Object.assign({}, local.adds[i], payload, { updatedAt: stamp });
+        else local.adds.push(Object.assign({ id: id, updatedAt: stamp }, payload));
       }
     } else {
-      local.adds.push(Object.assign({ id: genId() }, payload));
+      local.adds.push(Object.assign({ id: genId(), updatedAt: stamp }, payload));
       state.cat = ALL;
     }
+    delete local.deleted[id];
+    local.updatedAt = stamp;
     saveLocal();
     editor.close();
     renderAll();
     toast(id ? '수정했어요' : '프롬프트를 추가했어요');
+    scheduleSyncPush();
   });
 
   $('#addBtn').addEventListener('click', function () { openEditor(null); });
@@ -364,15 +386,19 @@
     if (!confirm(msg)) return;
     if (isBase) {
       if (local.hidden.indexOf(id) === -1) local.hidden.push(id);
+      local.hiddenAt[id] = nowIso();
       delete local.edits[id];
     } else {
       local.adds = local.adds.filter(function (a) { return a.id !== id; });
+      local.deleted[id] = nowIso();
     }
+    local.updatedAt = nowIso();
     delete state.open[id];
     delete state.fill[id];
     saveLocal();
     renderAll();
     toast(isBase ? '목록에서 숨겼어요' : '삭제했어요');
+    scheduleSyncPush();
   }
 
   /* ---------------- grid events ---------------- */
@@ -565,7 +591,8 @@
         category: p.category ? String(p.category).slice(0, 30) : '기타',
         tags: Array.isArray(p.tags) ? p.tags.map(String).slice(0, 8) : [],
         description: p.description ? String(p.description).slice(0, 300) : '',
-        content: String(p.content)
+        content: String(p.content),
+        updatedAt: nowIso()
       });
     });
     if (!out.length) return { error: '가져올 수 있는 프롬프트가 없습니다. (title, content 필요)' };
@@ -613,19 +640,362 @@
     saveLocal();
     importText.value = '';
     $('#importFile').value = '';
+    local.updatedAt = nowIso();
     renderStats();
     renderAll();
     toast(mode === 'replace' ? '목록을 교체했어요 (' + res.items.length + '개)' : '가져왔어요 (+' + res.items.length + '개)');
+    scheduleSyncPush();
   });
 
   $('#resetBtn').addEventListener('click', function () {
-    if (!confirm('내가 추가·수정·숨긴 내용을 모두 지우고 기본 목록으로 되돌릴까요?')) return;
-    local = { adds: [], edits: {}, hidden: [] };
+    if (!confirm('내가 추가·수정·숨긴 내용을 모두 지우고 기본 목록으로 되돌릴까요?\n\n동기화를 켜 두었다면 다른 기기에도 이 상태로 반영됩니다.')) return;
+    local = { adds: [], edits: {}, hidden: [], hiddenAt: {}, deleted: {}, updatedAt: nowIso() };
     try { localStorage.removeItem(LS_KEY); } catch (e) {}
+    saveLocal();
     renderStats();
     renderAll();
     toast('기본 목록으로 되돌렸어요');
+    scheduleSyncPush();
   });
+
+  /* ---------------- GitHub 동기화 (apthink-cyber/my-sync-data) ---------------- */
+  var SYNC_PATH = 'prompt-book/state.json';
+  var syn = { status: 'off', busy: false, at: '', message: '', timer: null };
+
+  function sEl(id) { return document.getElementById(id); }
+
+  function timeLabel(iso) {
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    } catch (e) { return ''; }
+  }
+
+  function syncStateText() {
+    var cfg = GHSync.readCfg();
+    if (!cfg) return '설정 필요 · GitHub 토큰을 넣으면 PC·폰이 같은 목록을 씁니다';
+    if (syn.busy) return '동기화 중…';
+    if (syn.status === 'error' && syn.message) return syn.message;
+    var t = syn.at ? timeLabel(syn.at) : '';
+    return '연결됨 ✓ ' + cfg.owner + '/' + cfg.repo + (t ? ' · 마지막 동기화 ' + t : '');
+  }
+
+  function renderSyncUI() {
+    var cfg = GHSync.readCfg();
+    var btn = sEl('syncBtn');
+    if (btn) {
+      btn.classList.toggle('sync-on', !!cfg);
+      btn.classList.toggle('sync-busy', !!syn.busy);
+      btn.classList.toggle('sync-err', !!(cfg && syn.status === 'error' && !syn.busy));
+      var label = sEl('syncLabel');
+      if (label) label.textContent = !cfg ? '동기화' : (syn.busy ? '동기화 중' : (syn.status === 'error' ? '동기화 오류' : '연결됨'));
+      btn.title = syncStateText();
+    }
+    var info = sEl('syncInfo');
+    if (info) {
+      info.textContent = syncStateText();
+      info.className = 'sync-info' + (cfg && syn.status === 'error' && !syn.busy ? ' err' : (cfg ? ' ok' : ''));
+    }
+    var name = sEl('syncRepoName');
+    if (name) name.textContent = (cfg ? cfg.owner : GHSync.OWNER) + '/' + (cfg ? cfg.repo : GHSync.REPO);
+  }
+
+  function syncMsg(text, kind) {
+    var el = sEl('syncMsg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'sync-msg' + (kind ? ' ' + kind : '');
+    el.hidden = !text;
+  }
+
+  function emptyDoc() {
+    return { app: 'prompt-book', version: 1, updatedAt: '', adds: [], edits: {}, hidden: {}, deleted: {} };
+  }
+
+  function docFromLocal() {
+    var d = emptyDoc();
+    var fallback = local.updatedAt || nowIso();
+    d.updatedAt = local.updatedAt || '';
+    (local.adds || []).forEach(function (p) {
+      d.adds.push({
+        id: p.id, title: p.title, category: p.category || '기타',
+        tags: Array.isArray(p.tags) ? p.tags : [], description: p.description || '', content: p.content || '',
+        updatedAt: p.updatedAt || fallback
+      });
+    });
+    Object.keys(local.edits || {}).forEach(function (id) {
+      var e = local.edits[id] || {};
+      d.edits[id] = {
+        title: e.title || '', category: e.category || '', tags: Array.isArray(e.tags) ? e.tags : [],
+        description: e.description || '', content: e.content || '', updatedAt: e.updatedAt || fallback
+      };
+    });
+    d.hidden = Object.assign({}, local.hiddenAt || {});
+    (local.hidden || []).forEach(function (id) { if (!d.hidden[id]) d.hidden[id] = fallback; });
+    d.deleted = Object.assign({}, local.deleted || {});
+    return d;
+  }
+
+  function mergeDoc(a, b) {
+    var A = a || emptyDoc(), B = b || emptyDoc();
+    var out = emptyDoc();
+    out.updatedAt = [A.updatedAt, B.updatedAt].filter(Boolean).sort().pop() || '';
+
+    var adds = {}, del = {};
+    [A, B].forEach(function (D) {
+      (D.adds || []).forEach(function (p) {
+        if (!p || !p.id || !p.title || !p.content) return;
+        var ts = p.updatedAt || D.updatedAt || '';
+        if (!adds[p.id] || ts >= adds[p.id].updatedAt) {
+          adds[p.id] = {
+            id: p.id, title: p.title, category: p.category || '기타',
+            tags: Array.isArray(p.tags) ? p.tags : [], description: p.description || '',
+            content: p.content, updatedAt: ts
+          };
+        }
+      });
+      Object.keys(D.deleted || {}).forEach(function (id) {
+        var ts = D.deleted[id] || '';
+        if (!del[id] || ts > del[id]) del[id] = ts;
+      });
+    });
+    Object.keys(adds).forEach(function (id) {
+      if (del[id] && del[id] >= adds[id].updatedAt) { out.deleted[id] = del[id]; return; }
+      out.adds.push(adds[id]);
+    });
+    Object.keys(del).forEach(function (id) { if (!out.deleted[id] && !adds[id]) out.deleted[id] = del[id]; });
+
+    var edits = {}, hid = {};
+    [A, B].forEach(function (D) {
+      Object.keys(D.edits || {}).forEach(function (id) {
+        var e = D.edits[id] || {};
+        var ts = e.updatedAt || D.updatedAt || '';
+        if (!edits[id] || ts >= edits[id].updatedAt) {
+          edits[id] = {
+            title: e.title || '', category: e.category || '', tags: Array.isArray(e.tags) ? e.tags : [],
+            description: e.description || '', content: e.content || '', updatedAt: ts
+          };
+        }
+      });
+      Object.keys(D.hidden || {}).forEach(function (id) {
+        var ts = D.hidden[id] || D.updatedAt || '';
+        if (!hid[id] || ts >= hid[id]) hid[id] = ts;
+      });
+    });
+    var ids = {};
+    Object.keys(edits).forEach(function (id) { ids[id] = 1; });
+    Object.keys(hid).forEach(function (id) { ids[id] = 1; });
+    Object.keys(ids).forEach(function (id) {
+      var e = edits[id], h = hid[id];
+      if (h && (!e || h >= e.updatedAt)) { out.hidden[id] = h; return; }
+      if (e) out.edits[id] = e;
+    });
+
+    var cut = new Date(Date.now() - 180 * 864e5).toISOString();
+    Object.keys(out.deleted).forEach(function (id) {
+      if (!out.deleted[id] || out.deleted[id] < cut) delete out.deleted[id];
+    });
+    return out;
+  }
+
+  function docKey(d) {
+    var o = d || {};
+    return JSON.stringify({
+      adds: (o.adds || []).map(function (p) { return [p.id, p.updatedAt, p.title, p.category, p.content]; }).sort(),
+      edits: Object.keys(o.edits || {}).sort().map(function (id) { var e = o.edits[id]; return [id, e.updatedAt, e.title, e.category, e.content]; }),
+      hidden: Object.keys(o.hidden || {}).sort().map(function (id) { return [id, o.hidden[id]]; }),
+      deleted: Object.keys(o.deleted || {}).sort().map(function (id) { return [id, o.deleted[id]]; })
+    });
+  }
+
+  function applyDoc(doc) {
+    var d = doc || emptyDoc();
+    local.adds = (d.adds || []).map(function (p) {
+      return {
+        id: p.id, title: p.title, category: p.category || '기타',
+        tags: Array.isArray(p.tags) ? p.tags : [], description: p.description || '',
+        content: p.content, updatedAt: p.updatedAt
+      };
+    });
+    local.edits = {};
+    Object.keys(d.edits || {}).forEach(function (id) {
+      var e = d.edits[id] || {};
+      local.edits[id] = {
+        title: e.title, category: e.category, tags: Array.isArray(e.tags) ? e.tags : [],
+        description: e.description || '', content: e.content, updatedAt: e.updatedAt
+      };
+    });
+    local.hidden = Object.keys(d.hidden || {});
+    local.hiddenAt = Object.assign({}, d.hidden || {});
+    local.deleted = Object.assign({}, d.deleted || {});
+    local.updatedAt = d.updatedAt || nowIso();
+    saveLocal();
+    renderAll();
+  }
+
+  async function pushDoc(doc, sha, cfg) {
+    doc.updatedAt = nowIso();
+    var res = await GHSync.put(SYNC_PATH, doc, sha, 'prompt-book 동기화 ' + doc.updatedAt, cfg);
+    if (!res.conflict) return res;
+    /* 다른 기기가 먼저 올림 → 다시 읽어 병합 후 한 번 더 */
+    var again = await GHSync.pull(SYNC_PATH, cfg);
+    var m = mergeDoc(again.missing ? emptyDoc() : again.doc, docFromLocal());
+    applyDoc(m);
+    m.updatedAt = nowIso();
+    var res2 = await GHSync.put(SYNC_PATH, m, again.sha, 'prompt-book 동기화 ' + m.updatedAt, cfg);
+    if (res2.conflict) throw new Error('다른 기기와 동시에 수정했어요. 잠시 후 다시 시도해 주세요.');
+    return res2;
+  }
+
+  async function doSync(opts) {
+    opts = opts || {};
+    var cfg = GHSync.readCfg();
+    if (!cfg) { syn.status = 'off'; renderSyncUI(); return { ok: false, reason: 'noconfig' }; }
+    if (syn.busy) return { ok: false, reason: 'busy' };
+    syn.busy = true;
+    renderSyncUI();
+    try {
+      var remote = await GHSync.pull(SYNC_PATH, cfg);
+      var mine = docFromLocal();
+      var merged = mergeDoc(remote.missing ? emptyDoc() : remote.doc, mine);
+      var localDiff = docKey(merged) !== docKey(mine);
+      var remoteDiff = !!remote.missing || docKey(merged) !== docKey(remote.doc);
+      if (localDiff) applyDoc(merged);
+      if (remoteDiff) await pushDoc(merged, remote.sha, cfg);
+      syn.at = nowIso();
+      syn.status = 'ok';
+      syn.message = '';
+      if (!opts.silent) toast(localDiff ? '다른 기기 내용을 받아왔어요' : '동기화했어요');
+      return { ok: true, pulled: localDiff, pushed: remoteDiff };
+    } catch (e) {
+      var msg = GHSync.describe(e);
+      syn.message = msg;
+      syn.status = 'error';
+      if (!opts.silent) toast(msg);
+      return { ok: false, reason: 'error', message: msg };
+    } finally {
+      syn.busy = false;
+      renderSyncUI();
+    }
+  }
+
+  function scheduleSyncPush() {
+    if (!GHSync.readCfg()) return;
+    clearTimeout(syn.timer);
+    syn.timer = setTimeout(function () {
+      if (syn.busy) { scheduleSyncPush(); return; }
+      doSync({ silent: true });
+    }, 1100);
+  }
+
+  function openSyncModal() {
+    var cfg = GHSync.readCfg();
+    var tok = sEl('syncToken');
+    if (tok) { tok.value = ''; tok.placeholder = cfg ? '저장된 토큰이 있어요 · 바꿀 때만 새로 입력' : 'github_pat_... 토큰을 붙여넣기'; }
+    syncMsg('', '');
+    renderSyncUI();
+    var m = sEl('syncModal');
+    if (m) m.showModal();
+  }
+
+  function saveToken(e) {
+    if (e) e.preventDefault();
+    var tokEl = sEl('syncToken');
+    var token = (tokEl && tokEl.value || '').trim();
+    var cfg = GHSync.readCfg();
+    if (!token && !cfg) { syncMsg('토큰을 먼저 입력해 주세요.', 'err'); return; }
+    var candidate = { token: token || cfg.token, owner: (cfg && cfg.owner) || GHSync.OWNER, repo: (cfg && cfg.repo) || GHSync.REPO, branch: (cfg && cfg.branch) || GHSync.BRANCH };
+    syncMsg('연결을 확인하는 중…', '');
+    GHSync.test(candidate).then(function (t) {
+      if (!t.ok) { syncMsg(t.message, 'err'); return; }
+      GHSync.writeCfg(candidate);
+      if (tokEl) tokEl.value = '';
+      syncMsg(t.message, 'ok');
+      renderSyncUI();
+      doSync({ silent: false }).then(function (r) {
+        if (r && r.ok) syncMsg('연결했어요 · 이제 추가·수정한 프롬프트가 자동으로 저장됩니다.', 'ok');
+        else if (r && r.message) syncMsg(r.message, 'err');
+      });
+    });
+  }
+
+  function initSync() {
+    var btn = sEl('syncBtn');
+    if (btn) btn.addEventListener('click', openSyncModal);
+    var close = sEl('syncClose');
+    if (close) close.addEventListener('click', function () { sEl('syncModal').close(); });
+    var footClose = sEl('syncFootClose');
+    if (footClose) footClose.addEventListener('click', function () { sEl('syncModal').close(); });
+    var modal = sEl('syncModal');
+    if (modal) modal.addEventListener('click', function (ev) { if (ev.target === modal) modal.close(); });
+    var form = sEl('syncForm');
+    if (form) form.addEventListener('submit', saveToken);
+    var show = sEl('syncShow');
+    if (show) show.addEventListener('click', function () {
+      var t = sEl('syncToken');
+      t.type = t.type === 'password' ? 'text' : 'password';
+      show.textContent = t.type === 'password' ? '보기' : '숨기기';
+    });
+    var testBtn = sEl('syncTestBtn');
+    if (testBtn) testBtn.addEventListener('click', function () {
+      var tokEl = sEl('syncToken');
+      var token = (tokEl && tokEl.value || '').trim();
+      var cfg = GHSync.readCfg();
+      if (!token && !cfg) { syncMsg('토큰을 먼저 입력해 주세요.', 'err'); return; }
+      syncMsg('연결을 확인하는 중…', '');
+      GHSync.test({ token: token || cfg.token }).then(function (t) {
+        syncMsg(t.message + (t.ok ? ' · 저장 버튼을 누르면 이 토큰으로 연결돼요.' : ''), t.ok ? 'ok' : 'err');
+      });
+    });
+    var nowBtn = sEl('syncNowBtn');
+    if (nowBtn) nowBtn.addEventListener('click', function () {
+      if (!GHSync.readCfg()) { syncMsg('먼저 토큰을 저장해 주세요.', 'err'); return; }
+      syncMsg('동기화 중…', '');
+      doSync({ silent: false }).then(function (r) {
+        syncMsg(r && r.ok ? '동기화했어요 · ' + timeLabel(syn.at) : (r && r.message) || '동기화하지 못했어요', r && r.ok ? 'ok' : 'err');
+      });
+    });
+    var offBtn = sEl('syncOffBtn');
+    if (offBtn) offBtn.addEventListener('click', function () {
+      if (!confirm('이 브라우저에서 동기화 연결을 끊을까요?\n\n저장소의 데이터는 그대로 남고, 이 기기의 로컬 데이터도 지워지지 않아요.')) return;
+      GHSync.clearCfg();
+      syn.status = 'off'; syn.at = ''; syn.message = '';
+      syncMsg('연결을 끊었어요. 이 브라우저에서는 로컬로만 저장됩니다.', 'ok');
+      renderSyncUI();
+    });
+
+    GHSync.onConfigChange(function (cfg) {
+      renderSyncUI();
+      if (cfg) doSync({ silent: true });
+    });
+
+    renderSyncUI();
+
+    if (GHSync.readCfg()) {
+      setTimeout(function () { doSync({ silent: true }); }, 600);
+    }
+
+    /* 다른 기기에서 바뀐 내용 받아오기: 화면이 보일 때 60초마다 가볍게 확인 */
+    setInterval(function () {
+      if (document.visibilityState !== 'visible') return;
+      if (!GHSync.readCfg() || syn.busy) return;
+      if (syn.at && (Date.now() - new Date(syn.at).getTime()) < 45000) return;
+      doSync({ silent: true });
+    }, 60000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible') return;
+      if (!GHSync.readCfg() || syn.busy) return;
+      doSync({ silent: true });
+    });
+  }
+
+  /* 진단용 (토큰은 노출하지 않음) */
+  window.__pbSync = {
+    status: function () { return { configured: !!GHSync.readCfg(), state: syn.status, busy: !!syn.busy, at: syn.at, message: syn.message }; },
+    now: function () { return doSync({ silent: true }); },
+    localDoc: function () { return docFromLocal(); }
+  };
 
   /* ---------------- boot ---------------- */
   function loadBase() {
@@ -666,4 +1036,5 @@
 
   loadLocal();
   loadBase();
+  initSync();
 })();
