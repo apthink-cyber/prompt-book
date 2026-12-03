@@ -52,12 +52,18 @@
   }
 
   function previewHTML(text, fills) {
-    return esc(text).replace(/\[([^\[\]\n]{1,40})\]/g, function (whole, name) {
-      var v = fills && fills[name.trim()];
-      v = (v == null ? '' : String(v)).trim();
-      if (v) return '<span class="var filled" title="채운 값">' + esc(v) + '</span>';
-      return '<span class="var">[' + esc(name) + ']</span>';
-    });
+    var s = String(text || '');
+    var out = '', last = 0, m;
+    VAR_RE.lastIndex = 0;
+    while ((m = VAR_RE.exec(s))) {
+      out += esc(s.slice(last, m.index));
+      var name = m[1].trim();
+      var v = fills && fills[name] != null ? String(fills[name]).trim() : '';
+      out += v ? '<span class="var filled" title="채운 값">' + esc(v) + '</span>'
+               : '<span class="var">' + esc(m[0]) + '</span>';
+      last = m.index + m[0].length;
+    }
+    return out + esc(s.slice(last));
   }
 
   function toast(msg) {
@@ -342,6 +348,7 @@
     toast(id ? '수정했어요' : '프롬프트를 추가했어요');
   });
 
+  $('#addBtn').addEventListener('click', function () { openEditor(null); });
   $('#editorClose').addEventListener('click', function () { editor.close(); });
   $('#editorCancel').addEventListener('click', function () { editor.close(); });
   editor.addEventListener('click', function (ev) { if (ev.target === editor) editor.close(); });
